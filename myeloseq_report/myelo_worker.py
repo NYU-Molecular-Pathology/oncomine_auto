@@ -27,6 +27,7 @@ logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(leve
 logger = logging.getLogger("ion_reporter")
 RESULTS = list()
 class myeloseq(object):
+    GNOMAD_COLS = ['gnomAD_AF', 'gnomAD_AF_popmax', 'gnomAD_popmax']
 
     def __init__(self, conf_file):
         self.conf_file = conf_file
@@ -47,6 +48,18 @@ class myeloseq(object):
         self.STYLE_CSS = config['MYELOSEQ']['STYLE_CSS']
         self.VAR_TYPES = config['SOLID']['VAR_TYPES'].split(";")
         self.BAM_DIR = config['DEFAULT']['BAM_DOWNLOADS_DIR']
+        # MAF_SOURCE=exac uses the TSV exac AF_Adj; MAF_SOURCE=gnomad uses gnomAD v2.1.1 (GRCh37),
+        # falling back to exac AF_Adj for calls with no gnomAD match
+        self.MAF_SOURCE = config['MYELOSEQ'].get('MAF_SOURCE', 'exac').strip().lower()
+        self._gnomad = None
+        if self.MAF_SOURCE == 'gnomad':
+            from gnomad_annotator import GnomadAnnotator
+            self._gnomad = GnomadAnnotator(
+                {'exomes': config['MYELOSEQ']['GNOMAD_EXOMES'], 'genomes': config['MYELOSEQ']['GNOMAD_GENOMES']},
+                config['MYELOSEQ']['GNOMAD_REF'],
+                filter_fields=config['MYELOSEQ'].get('GNOMAD_FILTER_FIELDS', 'AF,AF_popmax').split(","))
+        elif self.MAF_SOURCE != 'exac':
+            raise ValueError("MAF_SOURCE must be exac or gnomad, got %s" % self.MAF_SOURCE)
 
         self.codon_df = pd.read_csv(self.AA_CODES, sep=',')
         self.myeloseq_68genes = pd.read_excel(self.MYELOSEQ_GENES, engine='openpyxl', sheet_name='68-gene', skiprows=0)
@@ -125,10 +138,13 @@ class myeloseq(object):
             return None
 
     def get_alt_maf(self, row):
+        # exac is AF_EAS=<af>[;<af2>]:...:AF_Adj=<af>[;<af2>]:... with one value per alt allele
         try:
-            return min(row['maf'].split(":"))
+            m = re.search(r'(?:^|:)AF_Adj=([^:]*)', str(row['exac']), re.IGNORECASE)
+            values = [float(v) for v in m.group(1).split(";") if v.strip() not in ("", ".")]
+            return max(values) if values else None
         except:
-            return row['maf']
+            return None
 
     def is_hotspot(self, row):
         try:
@@ -733,7 +749,18 @@ class myeloseq(object):
             ion_variants['tumor_AF'] = ion_variants.apply(lambda x: self.get_tumor_AF(x), axis=1)
             ion_variants['ExAC_info'] = ion_variants.apply(lambda x: self.get_ExAC_info(x), axis=1)
             ion_variants['DP'] = ion_variants.apply(lambda x: self.get_read_depth(x), axis=1)
-            ion_variants['MAF'] = ion_variants.apply(lambda x: self.get_alt_maf(x), axis=1)
+            ion_variants['ExAC_AF'] = ion_variants.apply(lambda x: self.get_alt_maf(x), axis=1)
+            if self._gnomad is not None:
+                gnomad_cols = pd.DataFrame(
+                    [self._gnomad.annotate(l, r, g) for l, r, g in
+                     zip(ion_variants['# locus'], ion_variants['ref'], ion_variants['genotype'])],
+                    index=ion_variants.index, columns=self.GNOMAD_COLS + ['gnomAD_filter_AF', 'gnomAD_match'])
+                ion_variants = pd.concat([ion_variants, gnomad_cols], axis=1)
+                # calls gnomAD cannot match exactly (mostly MNV/complex) keep the ExAC filter
+                ion_variants['MAF'] = ion_variants['gnomAD_filter_AF'].where(
+                    ion_variants['gnomAD_filter_AF'].notna(), ion_variants['ExAC_AF'])
+            else:
+                ion_variants['MAF'] = ion_variants['ExAC_AF']
             ion_variants['HS'] = ion_variants.apply(lambda x: "yes" if self.is_hotspot(x) else "", axis=1)
             ion_variants['artifact'] = ion_variants.apply(lambda x: self.is_artifact(x), axis=1)
             ion_variants['function'] = ion_variants.apply(lambda x: self.remove_function_bar(x), axis=1)
@@ -807,16 +834,18 @@ class myeloseq(object):
                                 'type': 'Type', 'coding': 'Coding', 'function': 'Variant Effect',
                                 'ref': 'Ref', 'tumor_AF': '% Frequency','length':'Length',
                                 'protein': 'Amino Acid Change', 'coverage': 'Coverage',
-                                'exac': 'ExAC', 'MAF':'ExAC_AF'},
+                                'exac': 'ExAC'},
                             inplace=True)
             ion_variants['AMAF'] = new[0]
             ion_variants["GMAF"] = new[1]
             ion_variants["EMAF"] = new[2]
             print("check point")
             print(ion_variants.to_string())
+            # gnomAD columns go last so the column letters write_to_excel formats stay the same
             ion_variants = ion_variants[
                 ["Run", "Sample", "Barcode", "Locus", "Genes", "Type", "Exon", "Transcript", "Coding", "Variant Effect", "Genotype",
-                 "% Frequency", "ExAC_AF", "Amino Acid Change", "Read Counts", "Read/M", "AMAF", "GMAF", "EMAF","HS","Length","Coverage",'Oncomine Variant Annotator v3.2']]
+                 "% Frequency", "ExAC_AF", "Amino Acid Change", "Read Counts", "Read/M", "AMAF", "GMAF", "EMAF","HS","Length","Coverage",'Oncomine Variant Annotator v3.2']
+                + (self.GNOMAD_COLS if self._gnomad is not None else [])]
             logger.info("%s processed"%sample)
             logger.info("After filters are applied")
             ion_variants = ion_variants.drop_duplicates(subset=['Sample','Barcode','Locus','Genes','Type','Coding'])  ### remove duplicates

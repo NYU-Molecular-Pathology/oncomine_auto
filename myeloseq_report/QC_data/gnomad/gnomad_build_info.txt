@@ -1,0 +1,6 @@
+built: 2026-11-19T18:25:55Z
+gnomAD exomes: https://storage.googleapis.com/gcp-public-data--gnomad/release/2.1.1/vcf/exomes/gnomad.exomes.r2.1.1.sites.vcf.bgz
+gnomAD genomes: https://storage.googleapis.com/gcp-public-data--gnomad/release/2.1.1/vcf/genomes/gnomad.genomes.r2.1.1.sites.vcf.bgz
+reference: https://storage.googleapis.com/gcp-public-data--broad-references/hg19/v0/Homo_sapiens_assembly19.fasta
+regions: /Users/yangy15/Documents/oncomine_automation/oncomine_auto/myeloseq_report/gnomad/../QC_data/Oncomine_Myeloid.20200429.designed.WG00895spike.sorted.20260819.bed /Users/yangy15/Documents/oncomine_automation/oncomine_auto/myeloseq_report/gnomad/../QC_data/Oncomine_Myeloid.20170817.designed.DNA.bed (pad 100 bp)
+bcftools: bcftools 1.23
