@@ -779,7 +779,6 @@ class myeloseq(object):
                                                     "EMAF": 'NA',"HS":"NA","Length":'NA','Coverage':'NA','Oncomine Variant Annotator v3.2':'NA'},
                                                   index=[0])
 
-            new = ion_variants['ExAC_info'].str.split(":", n=2, expand=True)
             ion_variants.insert(0, "Run", run_id)
             ion_variants.insert(1, "Sample", sample)
             ion_variants.insert(2, "Barcode", bar_code)
@@ -791,6 +790,8 @@ class myeloseq(object):
             else:
                 ion_variants['Read Counts'] = 'NA'
                 ion_variants['Read/M'] = 'NA'
+            # split after the merge: merge renumbers the index and the AMAF/GMAF/EMAF assignment aligns on it
+            new = ion_variants['ExAC_info'].str.split(":", n=2, expand=True)
 
             ion_variants.drop(columns=['ExAC_info', 'go', '5000Exomes', 'hrun', 'drugbank',
                                                'fusion_presence', 'ratio_to_wild_type',
@@ -900,6 +901,10 @@ class myeloseq(object):
                     return int(part)
         return None  
 
+    def clean_exons(self, exons):
+        # object dtype keeps whole exon numbers when a row (e.g. 'negative') has no exon
+        return pd.Series([self.clean_exon(e) for e in exons], index=exons.index, dtype=object)
+
     def start(self):
         self.clean_up()
         RESULTS = list()
@@ -946,7 +951,7 @@ class myeloseq(object):
                         sc2_df.to_csv(os.path.join(self.MYELOSEQ_HOME,"sc2_filtered_variants.tsv"), index = False, sep = "\t")
                 sample_df = df.loc[~(df['Sample'].isin([sc_sample_name,sc2_sample_name]))]
                 # sample_df.to_csv("sample_df.csv",index=False, sep=",")
-                sample_df['Exon'] = sample_df['Exon'].apply(self.clean_exon)
+                sample_df['Exon'] = self.clean_exons(sample_df['Exon'])
                 logger.info(sample_df.to_string())
                 #print("after exon cleaning")
                 sample_df['Transcript'], sample_df['Coding'], sample_df['Amino Acid Change'] = zip(*sample_df.apply(lambda row: self.clean_transcript(row['Transcript'], row['Coding'], row['Amino Acid Change']), axis=1))
