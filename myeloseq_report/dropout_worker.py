@@ -1,6 +1,6 @@
 """dropout_worker.py: Automated workflow for oncomine myeloid assay."""
-__author__      = "Kelsey Zhu"
-__copyright__   = "Copyright 2022, Langone Pathlab"
+__author__      = "Kelsey Zhu, Yiying Yang"
+__copyright__   = "Copyright 2026, Langone Pathlab"
 
 import pandas as pd
 import os
@@ -81,7 +81,7 @@ class dropout(object):
         # Columns where more than 25% of values are zeros
         drop_cols_zero = numeric_df.columns[(numeric_df == 0).sum() > 0.25 * numeric_df.shape[0]]
         # Drop columns where the number of values less than 500 is more than 30
-        drop_cols_lt_500 = numeric_df.columns[(numeric_df < 500).sum() > 35]
+        drop_cols_lt_500 = numeric_df.columns[(numeric_df < 500).sum() > 50]
         all_drop_cols = drop_cols_zero.union(drop_cols_lt_500)
         dropped_samples = all_drop_cols.tolist()
         df.drop(all_drop_cols, axis=1, inplace=True)
@@ -145,7 +145,7 @@ class dropout(object):
   <head><title>MyeloSeq Dropouts</title></head>
   <link rel="stylesheet" type="text/css" href="{style_css}"/>
   <body>
-    <h3>Dropped Samples (more than 35 loci < 500 coverage):</h3>
+    <h3>Dropped Samples (more than 50 loci < 500 coverage):</h3>
     <p>{dropped_samples}</p>
     <h3>Dropouts Table:</h3>
     {table}
