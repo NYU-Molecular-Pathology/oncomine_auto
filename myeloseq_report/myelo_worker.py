@@ -48,6 +48,9 @@ class myeloseq(object):
         self.STYLE_CSS = config['MYELOSEQ']['STYLE_CSS']
         self.VAR_TYPES = config['SOLID']['VAR_TYPES'].split(";")
         self.BAM_DIR = config['DEFAULT']['BAM_DOWNLOADS_DIR']
+        # Blank until the QC JSON/PDF/CSV directory is chosen. {run_id} is
+        # replaced with the worksheet run id when it appears in the path.
+        self.QC_INPUTS_DIR = config['MYELOSEQ'].get('QC_INPUTS_DIR', '').strip()
         # MAF_SOURCE=exac uses the TSV exac AF_Adj; MAF_SOURCE=gnomad uses gnomAD v2.1.1 (GRCh37),
         # falling back to exac AF_Adj for calls with no gnomAD match
         self.MAF_SOURCE = config['MYELOSEQ'].get('MAF_SOURCE', 'exac').strip().lower()
@@ -367,6 +370,37 @@ class myeloseq(object):
 
         subprocess.run(["samtools", "index", bam_path, bai_path], check=True)
         return bai_path
+
+    def qc_inputs_dir(self, run_id):
+        """Directory for this run's Ion Reporter QC JSON, PDF, and coverage CSV."""
+        if not self.QC_INPUTS_DIR:
+            return None
+        try:
+            return self.QC_INPUTS_DIR.format(run_id=run_id)
+        except (IndexError, KeyError, ValueError):
+            logger.error("QC_INPUTS_DIR is not a usable path: %s", self.QC_INPUTS_DIR)
+            return None
+
+    def prepare_sample_qc(self, sample, run_id):
+        """Write one sample's QC inputs. A failure is logged and does not stop the run."""
+        out_dir = self.qc_inputs_dir(run_id)
+        if not out_dir:
+            return None
+        try:
+            # Imported here so a missing pdftotext stack cannot block reporting
+            # while QC_INPUTS_DIR is still unset.
+            from prepare_qc_inputs import prepare_case
+            return prepare_case(
+                self.HOST,
+                self.TOKEN,
+                str(sample),
+                out_dir,
+                rewrite_from="https://DPZNKD3:443",
+                rewrite_to="https://%s" % self.HOST,
+            )
+        except Exception as e:
+            logger.error("QC input prep failed for %s: %s", sample, e)
+            return None
 
     def fetch_and_download_bams(self, sample: str, run_id: str, chip_number: int):
         """
@@ -1012,12 +1046,20 @@ class myeloseq(object):
                 self.copy_dropouts(run_id)
                 # Copy remaining files over to the share drive
                 self.copy_files(run_id)
+                qc_dir = self.qc_inputs_dir(run_id) if self.QC_INPUTS_DIR else None
+                if qc_dir:
+                    logger.info("Preparing Ion Reporter QC inputs in %s", qc_dir)
+                elif not self.QC_INPUTS_DIR:
+                    logger.info("QC_INPUTS_DIR is unset; skipping Ion Reporter QC input prep")
                 for _, row in sample_sheet.iterrows():
                     sample = row.get("sample_id")
                     chip_number = row.get("Chip #")
 
                     if not sample or str(sample).lower() == "nan":
                         continue
+
+                    if qc_dir:
+                        self.prepare_sample_qc(sample, run_id)
 
                     try:
                         chip_number = int(chip_number)
