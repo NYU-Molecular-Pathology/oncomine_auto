@@ -230,5 +230,7 @@ nohup.out
 *.xlsx
 *.pdf
 *.tsv
+# Panel fusion ENST -> hg19 NM table used by myelo_worker.py
+!myeloseq_report/QC_data/Oncomine_Myeloid_v1_fusion_nm.hg19.tsv
 *.pdf
 *.conf
