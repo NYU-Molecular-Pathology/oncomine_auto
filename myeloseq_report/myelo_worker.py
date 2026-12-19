@@ -67,6 +67,13 @@ class myeloseq(object):
         self.codon_df = pd.read_csv(self.AA_CODES, sep=',')
         self.myeloseq_68genes = pd.read_excel(self.MYELOSEQ_GENES, engine='openpyxl', sheet_name='68-gene', skiprows=0)
         self.nyu_myeloseq_50genes = pd.read_excel(self.MYELOSEQ_GENES, engine='openpyxl', sheet_name='50-gene', skiprows=0)
+        # Fusion isoforms are ENST on the Oncomine panel. The report writes the versioned
+        # hg19 NM from QC_data/Oncomine_Myeloid_v1_fusion_nm.hg19.tsv (refseq column).
+        # How that table is rebuilt: fusion_transcript/README.md.
+        self.FUSION_TRANSCRIPTS = config['MYELOSEQ'].get(
+            'FUSION_TRANSCRIPTS',
+            os.path.join(os.path.dirname(self.MYELOSEQ_GENES), "Oncomine_Myeloid_v1_fusion_nm.hg19.tsv"))
+        self.fusion_nm = self._load_fusion_nm(self.FUSION_TRANSCRIPTS)
 
         self._workbook = None
         self._dropout = dropout(conf_file)
@@ -113,6 +120,23 @@ class myeloseq(object):
     def get_tumor_AF(self, row):
         return row['allele_frequency_%']
 
+    def csv_fusion_count(self, value, variant_type):
+        """Fusion read counts for the CSV. Other variant types stay blank, and whole numbers drop the decimal."""
+        if variant_type != 'FUSION':
+            return ""
+        try:
+            if pd.isna(value) or value == 'NA' or value == '':
+                return ""
+        except TypeError:
+            return ""
+        try:
+            n = float(value)
+            if n.is_integer():
+                return str(int(n))
+        except (TypeError, ValueError):
+            return str(value)
+        return str(value)
+
     def is_artifact(self, row):
         if row['type'] == 'SNV':
             ref, alt = tuple(row['genotype'].split("/"))
@@ -139,6 +163,30 @@ class myeloseq(object):
             return row['allele_coverage'].split(",")[1].split("=")[1]
         except:
             return None
+
+    def ref_alt_depth(self, row):
+        """REF/ALT counts from allele_coverage, matched by allele. Blank for fusions and rows with no split."""
+        try:
+            if row.get('type') == 'FUSION':
+                return ""
+            text = row.get('allele_coverage')
+            if not isinstance(text, str) or "=" not in text:
+                return ""
+            counts = {}
+            for part in text.split(","):
+                allele, _, n = part.partition("=")
+                n = n.strip()
+                if re.fullmatch(r"\d+\.0+", n):
+                    n = n.split(".", 1)[0]
+                if allele and n != "":
+                    counts[allele] = n
+            ref = str(row.get('ref', ""))
+            alt = next((a for a in str(row.get('genotype', "")).split("/") if a and a != ref), "")
+            if ref not in counts or alt not in counts:
+                return ""
+            return "%s/%s" % (counts[ref], counts[alt])
+        except Exception:
+            return ""
 
     def get_alt_maf(self, row):
         # exac is AF_EAS=<af>[;<af2>]:...:AF_Adj=<af>[;<af2>]:... with one value per alt allele
@@ -624,6 +672,25 @@ class myeloseq(object):
         except Exception as e:
             return None
 
+    def _load_fusion_nm(self, path):
+        """Isoform id -> NM accession. Blank refseq values are omitted."""
+        table = pd.read_csv(path, sep="\t", comment="#", dtype=str)
+        table["refseq"] = table["refseq"].fillna("").str.strip()
+        table = table.loc[table["refseq"].str.startswith("NM_")]
+        return dict(zip(table["fusion"], table["refseq"]))
+
+    def fusion_refseq(self, row):
+        """Replace a fusion row's transcript with the panel NM. Other variant types are unchanged."""
+        try:
+            if row['type'] != 'FUSION':
+                return row['transcript']
+            nm = self.fusion_nm.get(row['fusion_key'], "")
+            if isinstance(nm, str) and nm.startswith("NM_"):
+                return nm
+            return row['transcript']
+        except Exception:
+            return row['transcript'] if 'transcript' in row else None
+
     def get_tsv_fusion_key(self, row):
         try:
             if row['type'] == 'RNAExonVariant':
@@ -815,6 +882,7 @@ class myeloseq(object):
             ion_variants_fusion = ion_variants.loc[ion_variants['type'] == 'FUSION']
             ion_variants = pd.concat([ion_variants_snv_new, ion_variants_fusion], ignore_index=True)
             ion_variants['fusion_key'] = ion_variants.apply(lambda x: self.get_tsv_fusion_key(x), axis=1)
+            ion_variants['transcript'] = ion_variants.apply(lambda x: self.fusion_refseq(x), axis=1)
             #select oncomine genes
             ion_variants['gene'] = ion_variants.apply(lambda x: self.select_gene(x), axis=1)
             ion_variants['# locus'] = ion_variants.apply(lambda x: self.rename_locus(x), axis=1)
@@ -837,7 +905,7 @@ class myeloseq(object):
                                                    "Variant Effect": 'NA', 'Genotype': 'NA',
                                                    "% Frequency": "NA", "ExAC_AF": 'NA', "Amino Acid Change": 'NA',
                                                    "Read Counts": 'NA', "Read/M": 'NA', "AMAF": 'NA', "GMAF": 'NA',
-                                                    "EMAF": 'NA',"HS":"NA","Length":'NA','Coverage':'NA','Oncomine Variant Annotator v3.2':'NA'},
+                                                    "EMAF": 'NA',"HS":"NA","Length":'NA','Coverage':'NA','REF/ALT':'NA','Oncomine Variant Annotator v3.2':'NA'},
                                                   index=[0])
 
             ion_variants.insert(0, "Run", run_id)
@@ -852,6 +920,7 @@ class myeloseq(object):
                 ion_variants['Read Counts'] = 'NA'
                 ion_variants['Read/M'] = 'NA'
             # split after the merge: merge renumbers the index and the AMAF/GMAF/EMAF assignment aligns on it
+            ion_variants['REF/ALT'] = ion_variants.apply(lambda x: self.ref_alt_depth(x), axis=1)
             new = ion_variants['ExAC_info'].str.split(":", n=2, expand=True)
 
             ion_variants.drop(columns=['ExAC_info', 'go', '5000Exomes', 'hrun', 'drugbank',
@@ -878,7 +947,7 @@ class myeloseq(object):
             # gnomAD columns go last so the column letters write_to_excel formats stay the same
             ion_variants = ion_variants[
                 ["Run", "Sample", "Barcode", "Locus", "Genes", "Type", "Exon", "Transcript", "Coding", "Variant Effect", "Genotype",
-                 "% Frequency", "ExAC_AF", "Amino Acid Change", "Read Counts", "Read/M", "AMAF", "GMAF", "EMAF","HS","Length","Coverage",'Oncomine Variant Annotator v3.2']
+                 "% Frequency", "ExAC_AF", "Amino Acid Change", "Read Counts", "Read/M", "AMAF", "GMAF", "EMAF","HS","Length","Coverage","REF/ALT",'Oncomine Variant Annotator v3.2']
                 + (self.GNOMAD_COLS if self._gnomad is not None else [])]
             logger.info("%s processed"%sample)
             logger.info("After filters are applied")
@@ -894,7 +963,7 @@ class myeloseq(object):
                                  "Variant Effect": 'NA', 'Genotype': 'NA',
                                  "% Frequency": "NA", "ExAC_AF": 'NA', "Amino Acid Change": 'NA',
                                  "Read Counts": 'NA', "Read/M": 'NA', "AMAF": 'NA', "GMAF": 'NA', "EMAF": 'NA',
-                                 "HS": "NA","Length":"NA","Coverage":"NA", "Oncomine Variant Annotator v3.2":"NA"},
+                                 "HS": "NA","Length":"NA","Coverage":"NA","REF/ALT":"NA", "Oncomine Variant Annotator v3.2":"NA"},
                                 index=[0])
             else:
                 return ion_variants
@@ -935,6 +1004,12 @@ class myeloseq(object):
             return row[colname]
     #clean up transcripts, amino acide code - only keeps the transcript (NM_xxxx), select correcponsing code and aa change
     def clean_transcript(self, transcript_str, coding_str, aa_str):
+        # Fusion rows already carry one NM and have no coding or protein string to align.
+        if isinstance(transcript_str, str) and transcript_str.startswith('NM') and '|' not in transcript_str:
+            if not isinstance(coding_str, str) or not isinstance(aa_str, str):
+                return (transcript_str,
+                        coding_str if isinstance(coding_str, str) else None,
+                        aa_str if isinstance(aa_str, str) else None)
         if isinstance(transcript_str, str) and isinstance(coding_str, str) and isinstance(aa_str, str):
             transcript_splited = transcript_str.split("|")
             coding_splited = coding_str.split("|")
@@ -1021,12 +1096,15 @@ class myeloseq(object):
                 logger.info(sample_df.to_string())
                 self.write_to_excel(sample_df)
                 add_df = sample_df.loc[~(sample_df['Sample'].str.contains("SC-DNA|NC-DNA"))]
-                add_df = add_df.drop(columns=['Run','AMAF','GMAF','EMAF','Read Counts','Read/M','ExAC_AF'])
+                add_df = add_df.drop(columns=['Run','AMAF','GMAF','EMAF','ExAC_AF'])
                 add_df['AA'] = add_df.apply(lambda x: self.get_AA_Change(x), axis=1)
+                add_df['Read Counts'] = add_df.apply(lambda x: self.csv_fusion_count(x['Read Counts'], x['Type']), axis=1)
+                add_df['Read/M'] = add_df.apply(lambda x: self.csv_fusion_count(x['Read/M'], x['Type']), axis=1)
                 add_df = add_df.rename(columns={'Barcode':'BC','Variant Effect':'Variant.Effect','Amino Acid Change':'Amino.Acid.Change',
-                                       '% Frequency':'Frequency','HS':'Info'})
+                                       '% Frequency':'Frequency','HS':'Info','Read Counts':'Read.Counts','Read/M':'Read.M'})
                 add_df = add_df[['Sample','BC','Locus','Genes','Type','Exon','Transcript','Coding','Variant.Effect',
-                                 'Genotype','Info','Length','Frequency','Amino.Acid.Change','AA','Coverage']]
+                                 'Genotype','Info','Length','Frequency','Amino.Acid.Change','AA','Coverage',
+                                 'Read.Counts','Read.M','REF/ALT']]
                 print(add_df.head(3).to_string())
                 add_df.to_csv(os.path.join(self.MYELOSEQ_HOME,"%s.csv" % run_id), index=False, sep=",")
                 self.copy_tables(run_id)
