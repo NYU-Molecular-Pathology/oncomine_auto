@@ -501,13 +501,21 @@ class myeloseq(object):
         rm_downloads_cmd = 'rm -f %s/*.zip' % os.path.join(self.DEST_PATH, "downloads")
         os.system(rm_downloads_cmd)
 
+    def copy_report_csvs(self, run_id):
+        """Copy every CSV currently in the worker directory to the run reports folder."""
+        script_dir = self.MYELOSEQ_HOME
+        dest = os.path.join(self.DEST_PATH, "reports/%s" % run_id)
+        os.system('mkdir -p %s' % dest)
+        logger.info("Copying CSV reports over to the Z drive")
+        csv_cp_cmd = 'cp -f %s %s' % (os.path.join(script_dir,"*.csv"), dest)
+        os.system(csv_cp_cmd)
+
     def copy_tables(self, run_id):
         script_dir = self.MYELOSEQ_HOME
         dest = os.path.join(self.DEST_PATH, "reports/%s" % run_id)
         os.system('mkdir -p %s' % dest)
         logger.info("Copying the report over to the Z drive")
-        csv_cp_cmd = 'cp -f %s %s' % (os.path.join(script_dir,"*.csv"), dest)
-        os.system(csv_cp_cmd)
+        self.copy_report_csvs(run_id)
         cp_cmd = 'cp -f %s %s' % (os.path.join(script_dir, "%s.xlsx" % run_id), dest)
         os.system(cp_cmd)
         sc_cp_cmd = 'cp -f %s %s' % (os.path.join(script_dir,"sc_filtered_variants.tsv"),
@@ -1114,6 +1122,9 @@ class myeloseq(object):
                 except Exception as e:
                     logger.error(str(e))
                     step_errors.append(e)
+                # QC CSVs are written during plot generation. Copy again so a
+                # failure in that step still keeps whatever CSVs were produced.
+                self.copy_report_csvs(run_id)
                 self.copy_qc_plots(run_id)
                 try:
                     self._dropout.workbook = self.workbook
