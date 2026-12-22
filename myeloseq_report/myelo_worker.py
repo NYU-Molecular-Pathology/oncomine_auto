@@ -57,12 +57,13 @@ class myeloseq(object):
         self.STYLE_CSS = config['MYELOSEQ']['STYLE_CSS']
         self.VAR_TYPES = config['SOLID']['VAR_TYPES'].split(";")
         self.BAM_DIR = config['DEFAULT']['BAM_DOWNLOADS_DIR']
-        # Blank until the QC JSON/PDF/CSV directory is chosen. {run_id} is
-        # replaced with the worksheet run id when it appears in the path.
+        # Blank until the QC JSON/PDF/CSV directory is chosen. Files for a run
+        # are written to QC_INPUTS_DIR/<run_id>. {run_id} in the path is still
+        # replaced with the worksheet run id.
         self.QC_INPUTS_DIR = config['MYELOSEQ'].get('QC_INPUTS_DIR', '').strip()
-        # MAF_SOURCE=exac uses the TSV exac AF_Adj; MAF_SOURCE=gnomad uses gnomAD v2.1.1 (GRCh37),
-        # falling back to exac AF_Adj for calls with no gnomAD match
-        self.MAF_SOURCE = config['MYELOSEQ'].get('MAF_SOURCE', 'exac').strip().lower()
+        # MAF_SOURCE=gnomad uses gnomAD v2.1.1 (GRCh37), falling back to exac AF_Adj
+        # for calls with no gnomAD match. MAF_SOURCE=exac uses the TSV exac AF_Adj only.
+        self.MAF_SOURCE = config['MYELOSEQ'].get('MAF_SOURCE', 'gnomad').strip().lower()
         self._gnomad = None
         if self.MAF_SOURCE == 'gnomad':
             from gnomad_annotator import GnomadAnnotator
@@ -430,14 +431,17 @@ class myeloseq(object):
         return bai_path
 
     def qc_inputs_dir(self, run_id):
-        """Directory for this run's Ion Reporter QC JSON, PDF, and coverage CSV."""
+        """Directory for this run's QC files: QC_INPUTS_DIR/<run_id>."""
         if not self.QC_INPUTS_DIR:
             return None
         try:
-            return self.QC_INPUTS_DIR.format(run_id=run_id)
+            base = self.QC_INPUTS_DIR.format(run_id=run_id)
         except (IndexError, KeyError, ValueError):
             logger.error("QC_INPUTS_DIR is not a usable path: %s", self.QC_INPUTS_DIR)
             return None
+        if os.path.basename(os.path.normpath(base)) == str(run_id):
+            return base
+        return os.path.join(base, str(run_id))
 
     def prepare_sample_qc(self, sample, run_id):
         """Write one sample's QC inputs. A failure is logged and does not stop the run."""
