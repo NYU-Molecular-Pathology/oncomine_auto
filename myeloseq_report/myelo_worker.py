@@ -26,6 +26,15 @@ from dropout_worker import dropout
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("ion_reporter")
 RESULTS = list()
+
+
+def normalize_name(value):
+    """Trim spaces, including a non-breaking space, from a sample-sheet name."""
+    if value is None:
+        return ""
+    return str(value).replace("\xa0", " ").strip()
+
+
 class myeloseq(object):
     GNOMAD_COLS = ['gnomAD_AF', 'gnomAD_AF_popmax', 'gnomAD_popmax']
 
@@ -214,6 +223,7 @@ class myeloseq(object):
         Return a tuple (download_link, name) or None if not found.
         Iterates v1, v2, ... and returns the last valid one.
         """
+        sample = normalize_name(sample)
         try:
             headers = {
                 "Content-Type": "application/x-www-form-urlencoded",
@@ -483,6 +493,17 @@ class myeloseq(object):
                         if downloaded_bam:
                             print(f"Indexing BAM for {sample_name}")
                             downloaded_bai = self.index_bam(downloaded_bam)
+                            qc_dir = self.qc_inputs_dir(run_id)
+                            if qc_dir:
+                                try:
+                                    # Imported here so a missing BAM QC module cannot
+                                    # block reporting while QC_INPUTS_DIR is still unset.
+                                    from prepare_bam_qc import write_bam_qc
+                                    write_bam_qc(downloaded_bam, qc_dir, sample=sample_name)
+                                except (Exception, SystemExit) as e:
+                                    # write_bam_qc raises SystemExit for a bad BAM.
+                                    # Log it and keep the downloaded BAM.
+                                    logger.error("BAM QC failed for %s: %s", sample_name, e)
                         else:
                             downloaded_bai = None
 
@@ -1066,7 +1087,9 @@ class myeloseq(object):
                 return
             sample_sheet = pd.read_excel(self.workbook, engine='openpyxl', sheet_name='DNA', skiprows=5)
             sample_sheet = sample_sheet.dropna(subset=[sample_sheet.columns[0]], how='all')
-            sample_sheet['sample_id'] = sample_sheet['Accession #'] + "-" + sample_sheet['DNA #']
+            sample_sheet['sample_id'] = (
+                sample_sheet['Accession #'].map(normalize_name) + "-" + sample_sheet['DNA #'].map(normalize_name)
+            )
             logger.info(sample_sheet.to_string())  # shows headers with top 5 rows
             sc_sample_name = list(sample_sheet['sample_id'])[0]
             try:
@@ -1078,7 +1101,8 @@ class myeloseq(object):
             logger.info("SC sample: %s" %sc_sample_name)
             for sample, barcode in zip(list(sample_sheet['sample_id']), list(sample_sheet['Bar code'])):
                 try:
-                    if sample == "" or sample == None or str(sample) == 'nan': continue
+                    sample = normalize_name(sample)
+                    if sample == "" or sample == 'nan' or sample == 'nan-nan': continue
                     RESULTS.append(self.process_sample([sample,run_id,barcode,logging.getLogger(sample)]))
                 except:
                     pass
@@ -1141,10 +1165,10 @@ class myeloseq(object):
                 elif not self.QC_INPUTS_DIR:
                     logger.info("QC_INPUTS_DIR is unset; skipping Ion Reporter QC input prep")
                 for _, row in sample_sheet.iterrows():
-                    sample = row.get("sample_id")
+                    sample = normalize_name(row.get("sample_id"))
                     chip_number = row.get("Chip #")
 
-                    if not sample or str(sample).lower() == "nan":
+                    if not sample or sample.lower() == "nan" or sample == "nan-nan":
                         continue
 
                     if qc_dir:
